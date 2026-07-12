@@ -2,18 +2,27 @@ from django.db import models
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from django.core.cache import cache
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError as RedisResponseError
 
 from app.setting.cache_utils import CATEGORY_LIST_CACHE_KEY
 
 
+def safe_clear_category_cache():
+    try:
+        cache.delete(CATEGORY_LIST_CACHE_KEY)
+    except (RedisConnectionError, RedisResponseError):
+        pass
+
+
 @receiver(post_save, sender="setting.Category")
 def clear_category_list_cache(sender, **kwargs):
-    cache.delete(CATEGORY_LIST_CACHE_KEY)
+    safe_clear_category_cache()
 
 
 @receiver(post_delete, sender="setting.Category")
 def clear_category_list_cache_on_delete(sender, **kwargs):
-    cache.delete(CATEGORY_LIST_CACHE_KEY)
+    safe_clear_category_cache()
 
 
 class Category(models.Model):

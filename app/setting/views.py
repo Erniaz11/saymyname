@@ -1,29 +1,44 @@
 from django.core.cache import cache
 from django.shortcuts import get_object_or_404
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import cache_page
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError as RedisResponseError
 from rest_framework import status
-from rest_framework.generics import ListAPIView, ListCreateAPIView, RetrieveUpdateDestroyAPIView
+from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework.viewsets import GenericViewSet
+from rest_framework import mixins
+
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework.filters import OrderingFilter, SearchFilter
+from app.filters import ProductFilter
 
 from app.setting.cache_utils import CATEGORY_LIST_CACHE_KEY, TASK_LIST_CACHE_KEY
 from app.setting.models import Category, Product, Task
 from app.setting.serializers import CategorySerializers, ProductSerializer, TaskSerializer
 
 
-class CategoryAPIView(ListAPIView):
-    queryset = Category.objects.all()
-    serializer_class = CategorySerializers
+def safe_cache_get(key):
+    try:
+        return cache.get(key)
+    except (RedisConnectionError, RedisResponseError):
+        return None
 
-    def get(self, request, *args, **kwargs):
-        cached_data = cache.get(CATEGORY_LIST_CACHE_KEY)
-        if cached_data is not None:
-            return Response(cached_data)
 
-        queryset = self.filter_queryset(self.get_queryset())
-        serializer = self.get_serializer(queryset, many=True)
-        data = serializer.data
-        cache.set(CATEGORY_LIST_CACHE_KEY, data, 60 * 5)
-        return Response(data)
+def safe_cache_set(key, value, timeout):
+    try:
+        cache.set(key, value, timeout)
+    except (RedisConnectionError, RedisResponseError):
+        pass
+
+
+def safe_cache_delete(key):
+    try:
+        cache.delete(key)
+    except (RedisConnectionError, RedisResponseError):
+        pass
 
 
 class ProductListCreateAPIView(ListCreateAPIView):
@@ -87,3 +102,65 @@ class TaskDetailAPIView(APIView):
         task.delete()
         cache.delete(TASK_LIST_CACHE_KEY)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CategoryViewSet(
+    mixins.ListModelMixin,
+    mixins.CreateModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    GenericViewSet,
+):
+    queryset = Category.objects.all()
+    serializer_class = CategorySerializers
+
+    def list(self, request, *args, **kwargs):
+        cached_data = safe_cache_get(CATEGORY_LIST_CACHE_KEY)
+        if cached_data is not None:
+            return Response(cached_data)
+
+        queryset = self.filter_queryset(self.get_queryset())
+        serializer = self.get_serializer(queryset, many=True)
+        data = serializer.data
+        safe_cache_set(CATEGORY_LIST_CACHE_KEY, data, 60 * 5)
+        return Response(data)
+
+    def perform_create(self, serializer):
+        serializer.save()
+        safe_cache_delete(CATEGORY_LIST_CACHE_KEY)
+
+    def perform_update(self, serializer):
+        serializer.save()
+        safe_cache_delete(CATEGORY_LIST_CACHE_KEY)
+
+    def perform_destroy(self, instance):
+        instance.delete()
+        safe_cache_delete(CATEGORY_LIST_CACHE_KEY)
+
+
+@method_decorator(cache_page(60 * 5), name='dispatch')
+class ProductViewSet(
+    mixins.ListModelMixin,
+    mixins.CreateModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    GenericViewSet,
+):
+    queryset = Product.objects.prefetch_related("product_image").select_related("category")
+    serializer_class = ProductSerializer
+    filter_backends = [DjangoFilterBackend, OrderingFilter, SearchFilter]
+    filterset_class = ProductFilter
+
+    def perform_create(self, serializer):
+        serializer.save()
+        safe_cache_delete(CATEGORY_LIST_CACHE_KEY)
+
+    def perform_update(self, serializer):
+        serializer.save()
+        safe_cache_delete(CATEGORY_LIST_CACHE_KEY)
+
+    def perform_destroy(self, instance):
+        instance.delete()
+        safe_cache_delete(CATEGORY_LIST_CACHE_KEY)

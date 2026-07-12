@@ -1,6 +1,8 @@
+from io import BytesIO
 from datetime import date, timedelta
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from PIL import Image
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -29,6 +31,41 @@ class CategoryCacheTests(TestCase):
         )
 
         self.assertIsNone(cache.get(CATEGORY_LIST_CACHE_KEY))
+
+
+class CategoryApiTests(APITestCase):
+    def test_category_crud_flow(self):
+        buffer = BytesIO()
+        Image.new("RGB", (1, 1), color="red").save(buffer, format="PNG")
+        image = SimpleUploadedFile("category.png", buffer.getvalue(), content_type="image/png")
+
+        create_response = self.client.post(
+            reverse("category-list"),
+            {"name": "Новая категория", "image": image},
+            format="multipart",
+        )
+
+        self.assertEqual(create_response.status_code, 201)
+        category_id = create_response.data["id"]
+
+        list_response = self.client.get(reverse("category-list"))
+        self.assertEqual(list_response.status_code, 200)
+        self.assertGreaterEqual(len(list_response.data), 1)
+
+        detail_response = self.client.get(reverse("category-detail", kwargs={"pk": category_id}))
+        self.assertEqual(detail_response.status_code, 200)
+
+        update_response = self.client.patch(
+            reverse("category-detail", kwargs={"pk": category_id}),
+            {"name": "Обновлённая категория"},
+            format="json",
+        )
+        self.assertEqual(update_response.status_code, 200)
+        self.assertEqual(update_response.data["name"], "Обновлённая категория")
+
+        delete_response = self.client.delete(reverse("category-detail", kwargs={"pk": category_id}))
+        self.assertEqual(delete_response.status_code, 204)
+        self.assertFalse(Category.objects.filter(pk=category_id).exists())
 
 
 @override_settings(
